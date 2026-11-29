@@ -45,7 +45,7 @@ jobs:
         run: |
           echo "=== 5.1 Verificando sintaxis Python con flake8 ==="
           flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics 2>&1 | tee test-results/linter-python.txt
-          
+
           echo "=== 5.2 Verificando sintaxis JavaScript (SCRUM-88: cultivo_3d.js) ==="
           node --check static/cultivo_3d.js
           node --check static/app.js

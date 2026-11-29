@@ -3,7 +3,7 @@
 {% block content %}
 <input type="hidden" id="csrfToken" value="{{ csrf_token() }}">
 
-<section class="account-heading">
+<section class="account-heading visual-heading map-heading">
   <div>
     <p class="eyebrow">DIAGNÓSTICO FITOSANITARIO · MAPA 3D</p>
     <h1>Inspección de Cultivo en 3D</h1>
@@ -103,7 +103,7 @@
   <aside class="account-card scene-controls">
     <p class="eyebrow">PARÁMETROS 3D</p>
     <h2>Controles del visor</h2>
-    
+
     <label>
       Giro de la vista
       <input type="range" id="rotation" min="-65" max="65" value="-25">
@@ -170,10 +170,15 @@
           <!-- Lista dinámica de detecciones -->
         </div>
 
-        <div class="modal-footer-actions">
-          <a id="modalSigiaLink" class="account-secondary btn-sm" href="/senasa" target="_blank" rel="noopener">
-            Consultar productos en SENASA / SIGIA ↗
-          </a>
+        <div class="modal-footer-actions" id="modalSigiaActions">
+          <div id="modalSigiaSelectWrap" class="modal-sigia-select-wrap" hidden>
+            <label for="modalSigiaSelect">Plaga a consultar en SIGIA:</label>
+            <select id="modalSigiaSelect"></select>
+          </div>
+          <button type="button" id="modalSigiaBtn" class="account-secondary btn-sm">
+            Consultar productos en SENASA / SIGIA ↓
+          </button>
+          <p id="modalSigiaStatus" class="modal-sigia-status" role="status" aria-live="polite" hidden></p>
         </div>
       </div>
     </div>
@@ -243,9 +248,17 @@
 .detection-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 6px; background: #f4f8f5; border: 1px solid #d7e8db; font-size: .82rem; }
 .detection-name { font-weight: 700; color: #224d32; }
 .detection-conf { font-weight: 600; color: #097241; font-size: .78rem; }
-.modal-footer-actions { margin-top: auto; padding-top: 10px; }
+.modal-footer-actions { margin-top: auto; padding-top: 10px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.modal-sigia-select-wrap { display: flex; flex-direction: column; gap: 4px; width: 100%; font-size: .78rem; font-weight: 700; color: #2d5c45; }
+.modal-sigia-select-wrap[hidden] { display: none; }
+.modal-sigia-select-wrap select { padding: 7px 10px; border: 1px solid #bdcfc0; border-radius: 6px; font-size: .82rem; background: white; width: 100%; }
+#modalSigiaBtn:disabled { opacity: .6; cursor: not-allowed; }
+.modal-sigia-status { margin: 0; font-size: .8rem; line-height: 1.4; padding: 8px 10px; border-radius: 6px; background: #f3f9f3; border: 1px solid #c9e0cf; color: #22543d; width: 100%; box-sizing: border-box; }
+.modal-sigia-status.error { background: #fbeae8; border-color: #f2b4ab; color: #9c281b; }
+.modal-sigia-status.success { background: #eef8f0; border-color: #7ec48c; color: #1c6b32; }
+.modal-sigia-status a { color: inherit; font-weight: 700; }
 </style>
 {% endblock %}
 {% block scripts %}
-<script src="{{ url_for('static', filename='cultivo_3d.js', v='20261106') }}" defer></script>
+<script src="{{ url_for('static', filename='cultivo_3d.js', v='20261128') }}" defer></script>
 {% endblock %}

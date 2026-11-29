@@ -18,14 +18,14 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, render_template, request, send_file
+from flask import Flask, abort, jsonify, redirect, render_template, request, send_file
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pypdf import PdfReader
 
 import general_classifier
 import pdf_processor
 from accounts import Accounts, PLANS, init_tables
-from senasa import MAPEO_PLAGAS, SIGIA_URL, consultar_sigia, extraer_productos
+from senasa import MAPEO_PLAGAS, SIGIA_URL, consultar_sigia, consultar_sigia_con_productos, extraer_productos
 
 ROOT = Path(__file__).resolve().parent
 MODEL_PATH = ROOT / "models" / "esparragos_yolov8n_v2.pt"
@@ -176,6 +176,10 @@ def create_app():
     def cultivation_scene():
         return render_template("cultivo_3d.html")
 
+    @app.get("/senasa")
+    def senasa_redirect():
+        return redirect("/esparrago#senasa")
+
     @app.get("/api/cultivo/resumen")
     def cultivation_summary():
         user, response = auth.require_api_user()
@@ -322,12 +326,13 @@ def create_app():
                     image_path = IMAGE_DIR / image_name
                     image.save(image_path, "JPEG", quality=88)
 
-                    status = "confirmado" if cleaned else "pendiente"
+                    # Las predicciones del PDF requieren revisión humana antes de exportarse.
+                    status = "pendiente"
                     obs = f"Inspección 3D / Planta #{plant.get('id', saved_count + 1)}"
                     con.execute(
                         "INSERT INTO hallazgos (id,created_at,sector,lat,lon,observations,detections_json,image_name,status,reviewed_at,model_name,owner_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                         (finding_id, now_str, sector, None, None, obs, json.dumps(cleaned), image_name, status,
-                         now_str if status == "confirmado" else None, MODEL_PATH.name, user["id"])
+                         None, MODEL_PATH.name, user["id"])
                     )
                     saved_count += 1
         except Exception:
@@ -541,20 +546,29 @@ def create_app():
         def worker():
             try:
                 PDF_DIR.mkdir(parents=True, exist_ok=True)
-                result = consultar_sigia(name, PDF_DIR / job_id)
+                result, products = consultar_sigia_con_productos(name, PDF_DIR / job_id)
                 pages = len(PdfReader(str(result)).pages)
-                products = extraer_productos(result)
                 with _jobs_lock:
                     _jobs[job_id] = {"status": "success", "class_name": name,
-                                     "pdf": str(result), "source": SIGIA_URL,
+                                     "pdf": str(result), "filename": result.name,
+                                     "source": SIGIA_URL,
                                      "pages": pages, "crop": "Espárrago",
                                      "retrieved_at": datetime.now(timezone.utc).isoformat(),
                                      "product_count": len(products), "products": products}
-            except Exception as exc:
+            except (ValueError, RuntimeError) as exc:
                 app.logger.exception("Falló consulta a SIGIA")
                 with _jobs_lock:
                     _jobs[job_id] = {"status": "error", "class_name": name,
                                      "message": str(exc)[:300], "source": SIGIA_URL}
+            except Exception:
+                app.logger.exception("Falló consulta a SIGIA")
+                with _jobs_lock:
+                    _jobs[job_id] = {
+                        "status": "error",
+                        "class_name": name,
+                        "message": "No se pudo consultar SIGIA de SENASA en este momento. Inténtalo de nuevo o abre el portal directamente.",
+                        "source": SIGIA_URL,
+                    }
 
         threading.Thread(target=worker, daemon=True).start()
         return jsonify(job_id=job_id, status="running", source=SIGIA_URL), 202
@@ -568,6 +582,8 @@ def create_app():
         result = {key: value for key, value in job.items() if key not in {"pdf", "products"}}
         if job["status"] == "success":
             result["pdf_url"] = f"/api/senasa/consultas/{job_id}/pdf"
+            result["download_url"] = f"/api/senasa/consultas/{job_id}/pdf?download=1"
+            result["filename"] = job.get("filename") or Path(job["pdf"]).name
         return jsonify(result)
 
     @app.get("/api/senasa/consultas/<job_id>/pdf")
@@ -576,7 +592,9 @@ def create_app():
             job = _jobs.get(job_id)
         if job is None or job["status"] != "success":
             abort(404)
-        return send_file(job["pdf"], mimetype="application/pdf", as_attachment=False)
+        download = request.args.get("download") == "1"
+        filename = job.get("filename") or Path(job["pdf"]).name
+        return send_file(job["pdf"], mimetype="application/pdf", as_attachment=download, download_name=filename)
 
     @app.get("/api/senasa/consultas/<job_id>/productos")
     def senasa_products(job_id):

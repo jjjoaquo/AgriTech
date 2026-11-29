@@ -9,8 +9,9 @@
   <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='accounts.css', v='20261027') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='visual-2026.css', v='1') }}">
 </head>
-<body>
+<body class="tool-page yolo-page">
   <a class="skip-link" href="#inspeccion">Saltar a la inspección</a>
   <header class="topbar">
     <a class="brand" href="/" aria-label="AgriTech, módulos">
@@ -30,7 +31,7 @@
     <a href="/cultivo-3d">Cultivo 3D</a><a href="/planes">Planes</a>
   </nav>
   <main id="inicio">
-    <section class="intro" aria-labelledby="pageTitle">
+    <section class="intro tool-intro" aria-labelledby="pageTitle">
       <div>
         <p class="eyebrow">ESPÁRRAGO · INSPECCIÓN FITOSANITARIA</p>
         <h1 id="pageTitle">Una mirada más precisa <br>para cuidar tu cultivo.</h1>
@@ -171,6 +172,6 @@
   </main>
   <footer><strong>Vigía Espárrago</strong><span>Prototipo académico · La tecnología acompaña. La verificación en campo decide.</span><a href="#inicio">Volver al inicio ↑</a></footer>
   <script>window.PEST_CLASSES = {{ class_names|tojson }}; window.AGRI_LOGGED_IN = {{ (agri_user is not none)|tojson }};</script>
-  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='app.js', v='20261128') }}" defer></script>
 </body>
 </html>
