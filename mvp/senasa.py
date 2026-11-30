@@ -1,8 +1,8 @@
 """Consulta opcional al portal público SIGIA de SENASA.
 
 El portal no ofrece una API documentada para este flujo. Las peticiones replican
-las llamadas HTTP estándar de su interfaz web sin depender de Chrome/Selenium;
-un error de consulta nunca debe ocultar la detección de YOLO.
+las llamadas HTTP estándar de su interfaz web sin depender de Chrome/Selenium ni
+paquetes externos; un error de consulta nunca debe ocultar la detección de YOLO.
 """
 
 from __future__ import annotations
@@ -10,11 +10,11 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+import urllib.error
+import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote, urlencode
-
-import requests
 
 SIGIA_BASE = "https://servicios.senasa.gob.pe/SIGIAWeb"
 SIGIA_URL = f"{SIGIA_BASE}/sigia_consulta_plaga.html"
@@ -66,16 +66,36 @@ def _slug_for_class(class_name: str) -> str:
     return cleaned or "plaga"
 
 
-def _post_form(session: requests.Session, url: str, params: dict[str, Any], timeout: int = REQUEST_TIMEOUT_S) -> requests.Response:
+def _validate_sigia_url(url: str) -> None:
+    """Restringe las peticiones salientes exclusivamente al origen oficial de SIGIA."""
+    if not url.startswith(SIGIA_BASE):
+        raise ValueError(f"URL no permitida para SIGIA: {url}")
+
+
+def _post_form(
+    opener: Callable[..., Any],
+    url: str,
+    params: dict[str, Any],
+    timeout: int = REQUEST_TIMEOUT_S,
+) -> tuple[bytes, dict[str, str]]:
     """Envía un POST form-urlencoded codificando espacios con %20 como ExtJS."""
-    encoded = urlencode(params, quote_via=quote)
+    _validate_sigia_url(url)
+    encoded = urlencode(params, quote_via=quote).encode("utf-8")
+    req = urllib.request.Request(url, data=encoded, headers=dict(_FORM_HEADERS), method="POST")
     try:
-        response = session.post(url, data=encoded, headers=_FORM_HEADERS, timeout=timeout)
-        response.raise_for_status()
-        return response
-    except requests.Timeout as exc:
+        with opener(req, timeout=timeout) as response:
+            body = response.read()
+            headers = {str(k).lower(): str(v) for k, v in response.headers.items()}
+            return body, headers
+    except TimeoutError as exc:
         raise RuntimeError("SIGIA de SENASA tardó demasiado en responder.") from exc
-    except requests.RequestException as exc:
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"El portal SIGIA de SENASA respondió con error HTTP {exc.code}.") from exc
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise RuntimeError("SIGIA de SENASA tardó demasiado en responder.") from exc
+        raise RuntimeError("No se pudo conectar con el portal SIGIA de SENASA.") from exc
+    except OSError as exc:
         raise RuntimeError("No se pudo conectar con el portal SIGIA de SENASA.") from exc
 
 
@@ -158,9 +178,9 @@ def _parse_json_products(rows: Any) -> list[dict[str, str]]:
     return products
 
 
-def _extract_report_filename(response: requests.Response) -> str:
+def _extract_report_filename(headers: dict[str, str], body_bytes: bytes) -> str:
     """Lee el nombre del PDF generado desde X-JSON (o cuerpo JSON si existiera)."""
-    raw_meta = response.headers.get("X-JSON") or response.text or ""
+    raw_meta = headers.get("x-json") or body_bytes.decode("utf-8", errors="replace")
     raw_meta = raw_meta.strip()
     if not raw_meta:
         raise RuntimeError("SIGIA no devolvió el identificador del PDF generado.")
@@ -178,7 +198,7 @@ def _extract_report_filename(response: requests.Response) -> str:
 def consultar_sigia_con_productos(
     class_name: str,
     output_dir: Path,
-    session: requests.Session | None = None,
+    opener: Callable[..., Any] | None = None,
 ) -> tuple[Path, list[dict[str, str]]]:
     """Consulta plaga, cultivo espárrago, productos y descarga el PDF oficial de SIGIA."""
     if class_name not in MAPEO_PLAGAS:
@@ -186,89 +206,91 @@ def consultar_sigia_con_productos(
 
     term, is_common_name = MAPEO_PLAGAS[class_name]
     output_dir.mkdir(parents=True, exist_ok=True)
-    own_session = session is None
-    http = session or requests.Session()
+    http_open = opener or urllib.request.urlopen
 
+    search_params = {
+        "C": "PLAGA",
+        "S": "GETLIST",
+        "nombrecomun": term if is_common_name else "",
+        "nombrecientifico": "" if is_common_name else term,
+    }
+    pest_body, _ = _post_form(http_open, SIGIA_CONSULTAS_URL, search_params)
     try:
-        search_params = {
-            "C": "PLAGA",
-            "S": "GETLIST",
-            "nombrecomun": term if is_common_name else "",
-            "nombrecientifico": "" if is_common_name else term,
-        }
-        pest_resp = _post_form(http, SIGIA_CONSULTAS_URL, search_params)
-        try:
-            pest_rows = pest_resp.json()
-        except ValueError as exc:
-            raise RuntimeError("SIGIA devolvió una respuesta no válida al buscar la plaga.") from exc
-        pest_row = _select_pest_row(pest_rows, class_name, term)
-        plaga_id = _clean_text(pest_row[0])
+        pest_rows = json.loads(pest_body.decode("utf-8", errors="replace"))
+    except ValueError as exc:
+        raise RuntimeError("SIGIA devolvió una respuesta no válida al buscar la plaga.") from exc
+    pest_row = _select_pest_row(pest_rows, class_name, term)
+    plaga_id = _clean_text(pest_row[0])
 
-        crop_resp = _post_form(http, SIGIA_CONSULTAS_URL, {
-            "C": "PLAGA",
-            "S": "CULTIVOGETLIST",
-            "plagaid": plaga_id,
-        })
-        try:
-            crop_rows = crop_resp.json()
-        except ValueError as exc:
-            raise RuntimeError("SIGIA devolvió una respuesta no válida al consultar cultivos.") from exc
-        cultivo_id = _select_esparrago_crop(crop_rows)
+    crop_body, _ = _post_form(http_open, SIGIA_CONSULTAS_URL, {
+        "C": "PLAGA",
+        "S": "CULTIVOGETLIST",
+        "plagaid": plaga_id,
+    })
+    try:
+        crop_rows = json.loads(crop_body.decode("utf-8", errors="replace"))
+    except ValueError as exc:
+        raise RuntimeError("SIGIA devolvió una respuesta no válida al consultar cultivos.") from exc
+    cultivo_id = _select_esparrago_crop(crop_rows)
 
-        prod_resp = _post_form(http, SIGIA_CONSULTAS_URL, {
-            "C": "PLAGA",
-            "S": "CULTIVOPRODUCTOGETLIST",
-            "plagaid": plaga_id,
-            "cultivos": cultivo_id,
-        })
-        try:
-            prod_rows = prod_resp.json()
-        except ValueError:
-            prod_rows = []
-        products = _parse_json_products(prod_rows)
+    prod_body, _ = _post_form(http_open, SIGIA_CONSULTAS_URL, {
+        "C": "PLAGA",
+        "S": "CULTIVOPRODUCTOGETLIST",
+        "plagaid": plaga_id,
+        "cultivos": cultivo_id,
+    })
+    try:
+        prod_rows = json.loads(prod_body.decode("utf-8", errors="replace"))
+    except ValueError:
+        prod_rows = []
+    products = _parse_json_products(prod_rows)
 
-        report_resp = _post_form(http, SIGIA_REPORT_URL, {
-            "reportname": SIGIA_REPORT_NAME,
-            "outputtype": "PDF",
-            "paramstoreport": json.dumps({"cultivo": cultivo_id, "plaga": plaga_id}, separators=(",", ":")),
-        })
-        url_file = _extract_report_filename(report_resp)
+    report_body, report_headers = _post_form(http_open, SIGIA_REPORT_URL, {
+        "reportname": SIGIA_REPORT_NAME,
+        "outputtype": "PDF",
+        "paramstoreport": json.dumps({"cultivo": cultivo_id, "plaga": plaga_id}, separators=(",", ":")),
+    })
+    url_file = _extract_report_filename(report_headers, report_body)
 
-        try:
-            pdf_resp = http.get(
-                SIGIA_REPORT_URL,
-                params={"c": "dl", "f": url_file},
-                headers={"Referer": SIGIA_URL, "User-Agent": _FORM_HEADERS["User-Agent"]},
-                timeout=REQUEST_TIMEOUT_S,
-            )
-            pdf_resp.raise_for_status()
-        except requests.Timeout as exc:
+    download_url = f"{SIGIA_REPORT_URL}?{urlencode({'c': 'dl', 'f': url_file})}"
+    _validate_sigia_url(download_url)
+    dl_req = urllib.request.Request(
+        download_url,
+        headers={"Referer": SIGIA_URL, "User-Agent": _FORM_HEADERS["User-Agent"]},
+        method="GET",
+    )
+    try:
+        with http_open(dl_req, timeout=REQUEST_TIMEOUT_S) as pdf_resp:
+            pdf_bytes = pdf_resp.read() or b""
+    except TimeoutError as exc:
+        raise RuntimeError("La descarga del PDF de SIGIA tardó demasiado.") from exc
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"No se pudo descargar el PDF desde SIGIA (HTTP {exc.code}).") from exc
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
             raise RuntimeError("La descarga del PDF de SIGIA tardó demasiado.") from exc
-        except requests.RequestException as exc:
-            raise RuntimeError("No se pudo descargar el archivo PDF desde SIGIA.") from exc
+        raise RuntimeError("No se pudo descargar el archivo PDF desde SIGIA.") from exc
+    except OSError as exc:
+        raise RuntimeError("No se pudo descargar el archivo PDF desde SIGIA.") from exc
 
-        pdf_bytes = pdf_resp.content or b""
-        if len(pdf_bytes) <= 100 or not pdf_bytes.startswith(b"%PDF-"):
-            raise RuntimeError("SIGIA no entregó un documento PDF válido.")
+    if len(pdf_bytes) <= 100 or not pdf_bytes.startswith(b"%PDF-"):
+        raise RuntimeError("SIGIA no entregó un documento PDF válido.")
 
-        pdf_path = output_dir / f"SIGIA_Esparrago_{_slug_for_class(class_name)}.pdf"
-        pdf_path.write_bytes(pdf_bytes)
+    pdf_path = output_dir / f"SIGIA_Esparrago_{_slug_for_class(class_name)}.pdf"
+    pdf_path.write_bytes(pdf_bytes)
 
-        if not products:
-            try:
-                products = extraer_productos(pdf_path)
-            except Exception:
-                products = []
+    if not products:
+        try:
+            products = extraer_productos(pdf_path)
+        except Exception:
+            products = []
 
-        return pdf_path, products
-    finally:
-        if own_session:
-            http.close()
+    return pdf_path, products
 
 
-def consultar_sigia(class_name: str, output_dir: Path, session: requests.Session | None = None) -> Path:
+def consultar_sigia(class_name: str, output_dir: Path, opener: Callable[..., Any] | None = None) -> Path:
     """Busca plaga y cultivo en SIGIA; devuelve la ruta del PDF descargado."""
-    pdf_path, _ = consultar_sigia_con_productos(class_name, output_dir, session=session)
+    pdf_path, _ = consultar_sigia_con_productos(class_name, output_dir, opener=opener)
     return pdf_path
 
 

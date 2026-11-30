@@ -10,8 +10,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import requests
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -25,146 +23,133 @@ except ImportError:
     project = None
 
 
+class _FakeHeaders(dict):
+    pass
+
+
 class _FakeResponse:
-    def __init__(
-        self,
-        *,
-        status_code: int = 200,
-        json_data=None,
-        headers: dict[str, str] | None = None,
-        content: bytes = b"",
-        text: str = "",
-    ):
-        self.status_code = status_code
-        self._json_data = json_data
-        self.headers = headers or {}
-        self.content = content
-        self.text = text
+    def __init__(self, *, content: bytes = b"", headers: dict[str, str] | None = None):
+        self._content = content
+        self.headers = _FakeHeaders(headers or {})
 
-    def raise_for_status(self) -> None:
-        if self.status_code >= 400:
-            raise requests.HTTPError(f"HTTP {self.status_code}")
+    def read(self) -> bytes:
+        return self._content
 
-    def json(self):
-        if isinstance(self._json_data, Exception):
-            raise self._json_data
-        return self._json_data
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        return None
 
 
-class _FakeSigiaSession:
-    """Simula los endpoints reales de SIGIAWeb (consultas y report)."""
+class _FakeOpener:
+    """Simula urllib.request.urlopen contra los endpoints reales de SIGIAWeb."""
 
     def __init__(self, *, timeout_on_post: bool = False, empty_pest_list: bool = False):
         self.timeout_on_post = timeout_on_post
         self.empty_pest_list = empty_pest_list
         self.post_calls: list[tuple[str, str]] = []
-        self.get_calls: list[tuple[str, dict | None]] = []
+        self.get_calls: list[str] = []
 
-    def post(self, url, data=None, headers=None, timeout=None):
-        self.post_calls.append((url, str(data or "")))
-        if self.timeout_on_post:
-            raise requests.Timeout("timed out")
+    def __call__(self, req, timeout=None):
+        url = req.full_url
+        method = req.get_method()
+        if method == "POST":
+            body = (req.data or b"").decode("utf-8")
+            self.post_calls.append((url, body))
+            if self.timeout_on_post:
+                raise TimeoutError("timed out")
 
-        body = str(data or "")
-        if url == senasa.SIGIA_CONSULTAS_URL:
-            if "S=GETLIST" in body:
-                if self.empty_pest_list:
-                    return _FakeResponse(json_data=[])
-                if "nombrecientifico=includens" in body:
-                    return _FakeResponse(json_data=[
-                        ["000063", "Chrysodeixis (=Pseudoplusia)  includens ", "Gusano medidor de la hoja"]
-                    ])
-                if "nombrecientifico=Chloridea" in body:
-                    return _FakeResponse(json_data=[
-                        ["028263", "Chloridea  virescens  ", "Gusano perforador grande de la bellota"]
-                    ])
-                if "nombrecientifico=Spodoptera%20eridania" in body:
-                    return _FakeResponse(json_data=[
-                        ["000071", "Spodoptera eridania  ", "Caballada (gusano ejército)"]
-                    ])
-                if "nombrecomun=CARACHA" in body:
-                    return _FakeResponse(json_data=[
-                        ["000343", "Prodiplosis  longifila ", "Caracha (mosquilla de los brotes)"]
-                    ])
-                return _FakeResponse(json_data=[])
+            if url == senasa.SIGIA_CONSULTAS_URL:
+                if "S=GETLIST" in body:
+                    if self.empty_pest_list:
+                        return _FakeResponse(content=b"[]")
+                    if "nombrecientifico=includens" in body:
+                        payload = [["000063", "Chrysodeixis (=Pseudoplusia)  includens ", "Gusano medidor de la hoja"]]
+                    elif "nombrecientifico=Chloridea" in body:
+                        payload = [["028263", "Chloridea  virescens  ", "Gusano perforador grande de la bellota"]]
+                    elif "nombrecientifico=Spodoptera%20eridania" in body:
+                        payload = [["000071", "Spodoptera eridania  ", "Caballada (gusano ejército)"]]
+                    elif "nombrecomun=CARACHA" in body:
+                        payload = [["000343", "Prodiplosis  longifila ", "Caracha (mosquilla de los brotes)"]]
+                    else:
+                        payload = []
+                    return _FakeResponse(content=json.dumps(payload).encode("utf-8"))
 
-            if "S=CULTIVOGETLIST" in body:
-                return _FakeResponse(json_data=[
-                    ["010001", "Asparagus asparagoides  ", "Asparagus", ""],
-                    ["020626", "Asparagus officinalis  ", "Espárrago", ""],
-                ])
+                if "S=CULTIVOGETLIST" in body:
+                    payload = [
+                        ["010001", "Asparagus asparagoides  ", "Asparagus", ""],
+                        ["020626", "Asparagus officinalis  ", "Espárrago", ""],
+                    ]
+                    return _FakeResponse(content=json.dumps(payload).encode("utf-8"))
 
-            if "S=CULTIVOPRODUCTOGETLIST" in body:
-                return _FakeResponse(json_data=[
-                    [
-                        "001201000002",
-                        "CONDOR WP",
-                        "00020002",
-                        "HORTUS S A",
-                        "PBUA N° 185-SENASA",
-                        "BACILLUS THURINGIENSIS VAR KURSTAKI",
-                        "Insecticida Biológico",
-                        "Ligeramente Peligroso",
-                        "020626",
-                        "000063",
-                        "Asparagus officinalis  ",
-                        "Chrysodeixis (=Pseudoplusia)  includens ",
-                        "Espárrago",
-                        "Gusano medidor de la hoja",
-                        "Kilogramo",
-                        ".7 - 1.5",
-                        ".18 - .4",
-                        200,
-                        ".35 - .75",
-                        "0",
-                        "0",
-                        "Sin observaciones",
-                        "BIOLOGICO",
-                    ],
-                    # Duplicado con espacios extra que debe deduplicarse
-                    [
-                        "001201000002",
-                        "CONDOR  WP ",
-                        "00020002",
-                        "HORTUS S A",
-                        "PBUA N° 185-SENASA",
-                        "BACILLUS THURINGIENSIS VAR KURSTAKI",
-                        "Insecticida Biológico",
-                        "Ligeramente Peligroso",
-                        "020626",
-                        "000063",
-                        "Asparagus officinalis  ",
-                        "Chrysodeixis (=Pseudoplusia)  includens ",
-                        "Espárrago",
-                        "Gusano medidor de la hoja",
-                        "Kilogramo",
-                        ".7 - 1.5",
-                        ".18 - .4",
-                        200,
-                        ".35 - .75",
-                        "0",
-                        "0",
-                        "",
-                        "BIOLOGICO",
-                    ],
-                ])
+                if "S=CULTIVOPRODUCTOGETLIST" in body:
+                    payload = [
+                        [
+                            "001201000002",
+                            "CONDOR WP",
+                            "00020002",
+                            "HORTUS S A",
+                            "PBUA N° 185-SENASA",
+                            "BACILLUS THURINGIENSIS VAR KURSTAKI",
+                            "Insecticida Biológico",
+                            "Ligeramente Peligroso",
+                            "020626",
+                            "000063",
+                            "Asparagus officinalis  ",
+                            "Chrysodeixis (=Pseudoplusia)  includens ",
+                            "Espárrago",
+                            "Gusano medidor de la hoja",
+                            "Kilogramo",
+                            ".7 - 1.5",
+                            ".18 - .4",
+                            200,
+                            ".35 - .75",
+                            "0",
+                            "0",
+                            "Sin observaciones",
+                            "BIOLOGICO",
+                        ],
+                        [
+                            "001201000002",
+                            "CONDOR  WP ",
+                            "00020002",
+                            "HORTUS S A",
+                            "PBUA N° 185-SENASA",
+                            "BACILLUS THURINGIENSIS VAR KURSTAKI",
+                            "Insecticida Biológico",
+                            "Ligeramente Peligroso",
+                            "020626",
+                            "000063",
+                            "Asparagus officinalis  ",
+                            "Chrysodeixis (=Pseudoplusia)  includens ",
+                            "Espárrago",
+                            "Gusano medidor de la hoja",
+                            "Kilogramo",
+                            ".7 - 1.5",
+                            ".18 - .4",
+                            200,
+                            ".35 - .75",
+                            "0",
+                            "0",
+                            "",
+                            "BIOLOGICO",
+                        ],
+                    ]
+                    return _FakeResponse(content=json.dumps(payload).encode("utf-8"))
 
-        if url == senasa.SIGIA_REPORT_URL:
-            return _FakeResponse(
-                headers={"X-JSON": json.dumps({"urlFile": "report_plaga_cultivo_prod-null-1795927055190.pdf"})},
-                content=b"",
-                text="",
-            )
+            if url == senasa.SIGIA_REPORT_URL:
+                return _FakeResponse(
+                    headers={"X-JSON": json.dumps({"urlFile": "report_plaga_cultivo_prod-null-1795927055190.pdf"})},
+                    content=b"",
+                )
 
-        return _FakeResponse(status_code=404)
+        if method == "GET":
+            self.get_calls.append(url)
+            fake_pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n" + (b"0" * 120) + b"\n%%EOF\n"
+            return _FakeResponse(content=fake_pdf)
 
-    def get(self, url, params=None, headers=None, timeout=None):
-        self.get_calls.append((url, params))
-        fake_pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n" + (b"0" * 120) + b"\n%%EOF\n"
-        return _FakeResponse(content=fake_pdf)
-
-    def close(self) -> None:
-        pass
+        raise AssertionError(f"Petición inesperada: {method} {url}")
 
 
 class TestSenasaHttpClient(unittest.TestCase):
@@ -178,9 +163,9 @@ class TestSenasaHttpClient(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for class_name, expected_encoded, expected_plaga_id, expected_filename in cases:
                 with self.subTest(class_name=class_name):
-                    session = _FakeSigiaSession()
+                    opener = _FakeOpener()
                     pdf_path, products = senasa.consultar_sigia_con_productos(
-                        class_name, Path(tmp), session=session
+                        class_name, Path(tmp), opener=opener
                     )
                     self.assertTrue(pdf_path.is_file())
                     self.assertEqual(pdf_path.name, expected_filename)
@@ -190,18 +175,18 @@ class TestSenasaHttpClient(unittest.TestCase):
                     self.assertEqual(products[0]["name"], "CONDOR WP")
 
                     # Verifica codificación con %20 y selección exacta de Espárrago (020626)
-                    self.assertIn(expected_encoded, session.post_calls[0][1])
-                    self.assertIn("cultivos=020626", session.post_calls[2][1])
-                    self.assertIn(expected_plaga_id, session.post_calls[3][1])
+                    self.assertIn(expected_encoded, opener.post_calls[0][1])
+                    self.assertIn("cultivos=020626", opener.post_calls[2][1])
+                    self.assertIn(expected_plaga_id, opener.post_calls[3][1])
                     self.assertEqual(
-                        session.get_calls[0][1],
-                        {"c": "dl", "f": "report_plaga_cultivo_prod-null-1795927055190.pdf"},
+                        opener.get_calls[0],
+                        f"{senasa.SIGIA_REPORT_URL}?c=dl&f=report_plaga_cultivo_prod-null-1795927055190.pdf",
                     )
 
     def test_unmapped_class_raises_value_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
-                senasa.consultar_sigia_con_productos("plaga_desconocida", Path(tmp), session=_FakeSigiaSession())
+                senasa.consultar_sigia_con_productos("plaga_desconocida", Path(tmp), opener=_FakeOpener())
 
     def test_timeout_and_empty_results_raise_clean_runtime_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -209,7 +194,7 @@ class TestSenasaHttpClient(unittest.TestCase):
                 senasa.consultar_sigia_con_productos(
                     "Chloridea virescens larva",
                     Path(tmp),
-                    session=_FakeSigiaSession(timeout_on_post=True),
+                    opener=_FakeOpener(timeout_on_post=True),
                 )
             self.assertIn("tardó demasiado", str(ctx_timeout.exception))
 
@@ -217,7 +202,7 @@ class TestSenasaHttpClient(unittest.TestCase):
                 senasa.consultar_sigia_con_productos(
                     "Chrysodeixis includens larva",
                     Path(tmp),
-                    session=_FakeSigiaSession(empty_pest_list=True),
+                    opener=_FakeOpener(empty_pest_list=True),
                 )
             self.assertIn("no devolvió resultados", str(ctx_empty.exception))
 
