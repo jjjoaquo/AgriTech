@@ -341,16 +341,25 @@ async function reanalyzePhoto(){
 $('modelChoice').addEventListener('change',reanalyzePhoto);
 $('modelChoice').addEventListener('change',()=>{$('cameraBtn').disabled=$('modelChoice').value==='candidate';});
 $('confidence').addEventListener('change',reanalyzePhoto);
+function triggerPdfDownload(url,filename){
+  const link=document.createElement('a');
+  link.href=url;
+  if(filename)link.download=filename;
+  link.style.display='none';
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
 $('senasaClass').addEventListener('change',()=>{$('senasaBtn').disabled=!$('senasaClass').value;});
 $('senasaBtn').addEventListener('click',async()=>{
   const name=$('senasaClass').value;if(!name)return;
   $('productsCard').hidden=true;state.senasaLookupClass=null;
-  $('senasaBtn').disabled=true;$('senasaResult').textContent='Consultando SIGIA de SENASA… La detección sigue disponible.';
+  $('senasaBtn').disabled=true;$('senasaResult').textContent='Consultando SIGIA de SENASA y preparando la descarga del PDF… La detección sigue disponible.';
   try{
     const start=await fetch('/api/senasa/consultas',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({class_name:name})});
     const job=await start.json();if(!start.ok)throw new Error(job.error);
-    for(let attempt=0;attempt<60;attempt++){
-      await new Promise(resolve=>setTimeout(resolve,2000));
+    for(let attempt=0;attempt<90;attempt++){
+      await new Promise(resolve=>setTimeout(resolve,700));
       const response=await fetch(`/api/senasa/consultas/${job.job_id}`);
       const result=await response.json();
       if(result.status==='success'){
@@ -359,9 +368,13 @@ $('senasaBtn').addEventListener('click',async()=>{
           return;
         }
         state.senasaLookupClass=name;
+        const downloadUrl=result.download_url||result.pdf_url;
+        const filename=result.filename||'SIGIA_SENASA.pdf';
+        triggerPdfDownload(downloadUrl,filename);
         $('senasaResult').replaceChildren();
-        const a=document.createElement('a');a.href=result.pdf_url;a.target='_blank';a.rel='noopener';a.textContent='Abrir PDF descargado de SIGIA ↗';
-        $('senasaResult').append(`Plaga consultada: ${name}. Cultivo: ${result.crop || 'espárrago'}. Fuente: SIGIA–SENASA. ${result.product_count || 0} registros en ${result.pages || 0} páginas. Verifica la vigencia del registro y la etiqueta antes de actuar. `,a);
+        const dl=document.createElement('a');dl.href=downloadUrl;dl.download=filename;dl.textContent='Descargar PDF ↓';
+        const open=document.createElement('a');open.href=result.pdf_url;open.target='_blank';open.rel='noopener';open.textContent='Abrir PDF descargado de SIGIA ↗';
+        $('senasaResult').append(`Plaga consultada: ${name}. Cultivo: ${result.crop || 'espárrago'}. Fuente: SIGIA–SENASA. ${result.product_count || 0} registros en ${result.pages || 0} páginas. Verifica la vigencia del registro y la etiqueta antes de actuar. `,dl,' · ',open);
         const productsResponse=await fetch(`/api/senasa/consultas/${job.job_id}/productos`);
         if(productsResponse.ok){state.products=await productsResponse.json();$('productsCard').hidden=false;renderProducts();}
         return;

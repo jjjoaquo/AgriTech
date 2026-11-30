@@ -33,12 +33,17 @@
   const plantDetailCanvas = document.getElementById('plantDetailCanvas');
   const selectedPlantQuickview = document.getElementById('selectedPlantQuickview');
   const btnOpenModal = document.getElementById('btnOpenModal');
+  const modalSigiaSelectWrap = document.getElementById('modalSigiaSelectWrap');
+  const modalSigiaSelect = document.getElementById('modalSigiaSelect');
+  const modalSigiaBtn = document.getElementById('modalSigiaBtn');
+  const modalSigiaStatus = document.getElementById('modalSigiaStatus');
 
   // Estado de los datos de inspección
   let reportData = null; // Almacenará la respuesta del backend
   let activePlants = [];  // Arreglo de plantas en 3D con coordenadas proyectadas
   let selectedPlant = null;
   let hoveredPlant = null;
+  let sigiaRequestSeq = 0;
 
   const stageHeight = { brote: 0.8, desarrollo: 1.45, maduro: 2.0 };
 
@@ -381,9 +386,59 @@
 
     // Dibujar la foto con los recuadros de YOLO sobre el canvas del modal
     drawPlantDetailImage(plant);
+    configureModalSigia(plant);
 
     plantModal.hidden = false;
     plantModal.setAttribute('aria-hidden', 'false');
+  }
+
+  function triggerPdfDownload(url, filename) {
+    const link = document.createElement('a');
+    link.href = url;
+    if (filename) link.download = filename;
+    link.style.display = 'none';
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
+
+  function setModalSigiaStatus(message, variant = '') {
+    if (!modalSigiaStatus) return;
+    modalSigiaStatus.className = `modal-sigia-status${variant ? ' ' + variant : ''}`;
+    modalSigiaStatus.textContent = message;
+    modalSigiaStatus.hidden = !message;
+  }
+
+  function configureModalSigia(plant) {
+    sigiaRequestSeq += 1;
+    if (!modalSigiaBtn) return;
+
+    const species = [...new Set((plant.detections || []).map(d => d.class_name).filter(Boolean))];
+    if (modalSigiaSelect) modalSigiaSelect.replaceChildren();
+
+    if (!species.length) {
+      if (modalSigiaSelectWrap) modalSigiaSelectWrap.hidden = true;
+      modalSigiaBtn.disabled = true;
+      modalSigiaBtn.dataset.pestClass = '';
+      modalSigiaBtn.textContent = 'Sin plagas detectadas para consultar en SIGIA';
+      setModalSigiaStatus('');
+      return;
+    }
+
+    if (species.length === 1) {
+      if (modalSigiaSelectWrap) modalSigiaSelectWrap.hidden = true;
+      modalSigiaBtn.dataset.pestClass = species[0];
+    } else {
+      if (modalSigiaSelect) {
+        species.forEach(name => modalSigiaSelect.add(new Option(name, name)));
+      }
+      if (modalSigiaSelectWrap) modalSigiaSelectWrap.hidden = false;
+      modalSigiaBtn.dataset.pestClass = species[0];
+    }
+
+    modalSigiaBtn.disabled = false;
+    modalSigiaBtn.textContent = 'Consultar productos en SENASA / SIGIA ↓';
+    setModalSigiaStatus('');
   }
 
   function drawPlantDetailImage(plant) {
@@ -443,8 +498,98 @@
   }
 
   function closePlantModal() {
+    sigiaRequestSeq += 1;
     plantModal.hidden = true;
     plantModal.setAttribute('aria-hidden', 'true');
+  }
+
+  if (modalSigiaSelect && modalSigiaBtn) {
+    modalSigiaSelect.addEventListener('change', () => {
+      modalSigiaBtn.dataset.pestClass = modalSigiaSelect.value;
+    });
+  }
+
+  if (modalSigiaBtn) {
+    modalSigiaBtn.addEventListener('click', async () => {
+      const className = (modalSigiaSelect && modalSigiaSelectWrap && !modalSigiaSelectWrap.hidden)
+        ? modalSigiaSelect.value
+        : (modalSigiaBtn.dataset.pestClass || '');
+      if (!className) return;
+
+      const reqId = ++sigiaRequestSeq;
+      modalSigiaBtn.disabled = true;
+      modalSigiaBtn.textContent = 'Descargando ficha PDF de SIGIA…';
+      setModalSigiaStatus(`Consultando SIGIA–SENASA para ${className}…`);
+
+      try {
+        const start = await fetch('/api/senasa/consultas', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ class_name: className })
+        });
+        const job = await start.json();
+        if (!start.ok) throw new Error(job.error || 'No se pudo iniciar la consulta en SIGIA.');
+
+        for (let attempt = 0; attempt < 90; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 700));
+          if (reqId !== sigiaRequestSeq) return;
+
+          const response = await fetch(`/api/senasa/consultas/${job.job_id}`);
+          const result = await response.json();
+          if (reqId !== sigiaRequestSeq) return;
+
+          if (result.status === 'success') {
+            const downloadUrl = result.download_url || result.pdf_url;
+            const filename = result.filename || 'SIGIA_SENASA.pdf';
+            triggerPdfDownload(downloadUrl, filename);
+
+            if (modalSigiaStatus) {
+              modalSigiaStatus.className = 'modal-sigia-status success';
+              modalSigiaStatus.replaceChildren();
+              const dl = document.createElement('a');
+              dl.href = downloadUrl;
+              dl.download = filename;
+              dl.textContent = 'Descargar nuevamente ↓';
+              const open = document.createElement('a');
+              open.href = result.pdf_url;
+              open.target = '_blank';
+              open.rel = 'noopener';
+              open.textContent = 'Abrir PDF ↗';
+              modalSigiaStatus.append(
+                `PDF descargado para ${className} (${result.product_count || 0} registros en ${result.pages || 0} pág. para espárrago). `,
+                dl,
+                ' · ',
+                open
+              );
+              modalSigiaStatus.hidden = false;
+            }
+            return;
+          }
+          if (result.status === 'error') {
+            throw new Error(result.message || 'SIGIA no respondió.');
+          }
+        }
+        throw new Error('La consulta demoró demasiado. Abre SIGIA directamente.');
+      } catch (err) {
+        if (reqId !== sigiaRequestSeq) return;
+        if (modalSigiaStatus) {
+          modalSigiaStatus.className = 'modal-sigia-status error';
+          modalSigiaStatus.replaceChildren(document.createTextNode(`No se pudo descargar el PDF: ${err.message} `));
+          const link = document.createElement('a');
+          link.href = 'https://servicios.senasa.gob.pe/SIGIAWeb/sigia_consulta_plaga.html';
+          link.target = '_blank';
+          link.rel = 'noopener';
+          link.textContent = 'Abrir SIGIA ↗';
+          modalSigiaStatus.append(link);
+          modalSigiaStatus.hidden = false;
+        }
+      } finally {
+        if (reqId === sigiaRequestSeq) {
+          modalSigiaBtn.disabled = false;
+          modalSigiaBtn.textContent = 'Consultar productos en SENASA / SIGIA ↓';
+        }
+      }
+    });
   }
 
   // --- Eventos de interacción del Canvas ---
